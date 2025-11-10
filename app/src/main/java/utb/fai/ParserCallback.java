@@ -2,7 +2,7 @@ package utb.fai;
 
 import java.net.URI;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.swing.text.MutableAttributeSet;
@@ -43,7 +43,7 @@ class ParserCallback extends HTMLEditorKit.ParserCallback {
      * najdeme. Poté, co projdeme celou stránku, budeme z tohoto seznamu
      * jednotlivá URL brát a zpracovávat.
      */
-    ConcurrentLinkedQueue<URIinfo> foundURIs;
+    LinkedBlockingQueue<URIinfo> foundURIs;
 
     /** pokud debugLevel>1, budeme vypisovat debugovací hlášky na std. error */
     int debugLevel = 0;
@@ -53,7 +53,7 @@ class ParserCallback extends HTMLEditorKit.ParserCallback {
 
     ParserCallback(
             ConcurrentHashMap<URI, Boolean> visitedURIs,
-            ConcurrentLinkedQueue<URIinfo> foundURIs,
+            LinkedBlockingQueue<URIinfo> foundURIs,
             ConcurrentHashMap<String, AtomicInteger> wordFrequency) {
         this.foundURIs = foundURIs;
         this.visitedURIs = visitedURIs;

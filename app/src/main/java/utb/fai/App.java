@@ -19,7 +19,7 @@ public class App {
             return;
         }
 
-        var foundURIs = new ConcurrentLinkedQueue<URIinfo>();
+        var foundURIs = new LinkedBlockingQueue<URIinfo>();
 		var visitedURIs = new ConcurrentHashMap<URI, Boolean>();
         var wordFrequency = new ConcurrentHashMap<String, AtomicInteger>();
 
@@ -28,53 +28,72 @@ public class App {
             foundURIs.add(new URIinfo(uri, 0));
             visitedURIs.put(uri, true);
 
-            /**
-             * Zde zpracujte dalí parametry - maxDepth a debugLevel
-             */
+            int maxDepth = 2;
+            int debugLevel = 0;
+            if (args.length >= 2) {
+                try { maxDepth = Integer.parseInt(args[1]); }
+                catch (NumberFormatException ignored) {}
+            }
+            if (args.length >= 3) {
+                try { debugLevel = Integer.parseInt(args[2]); }
+                catch (NumberFormatException ignored) {}
+            }
+            if (maxDepth < 0) maxDepth = 0;
+            if (debugLevel < 0) debugLevel = 0;
 
             int threads = Math.max(1, Runtime.getRuntime().availableProcessors());
             System.err.printf("Using %d of available threads%n", threads);
+            System.err.printf("Configured maxDepth=%d, debugLevel=%d%n", maxDepth, debugLevel);
 
             var executor = Executors.newFixedThreadPool(threads);
             var semaphore = new Semaphore(threads);
             var inFlight = new AtomicInteger(0);
+            var poison = new URIinfo((URI)null, -1);
 
 			while (true) {
                 semaphore.acquire();
-                System.err.printf("Acquired lock, remaining: %d/%d%n", semaphore.availablePermits(), threads);
+                // System.err.printf("Acquired lock, remaining: %d/%d%n", semaphore.availablePermits(), threads);
 
-                if (!foundURIs.isEmpty()) {
-                    final URIinfo URIinfo = foundURIs.poll();
-                    inFlight.incrementAndGet();
-
-                    executor.execute(() -> {
-                        try {
-                            ParserCallback callBack = new ParserCallback(visitedURIs, foundURIs, wordFrequency);
-                            ParserDelegator parser = new ParserDelegator();
-
-                            callBack.depth = URIinfo.depth;
-                            callBack.pageURI = URIinfo.uri;
-
-                            var threadName = Thread.currentThread().getName();
-                            System.err.printf("[%s][d=%d] Analyzing %s%n", threadName, URIinfo.depth, URIinfo.uri.toString());
-
-                            try {
-                                BufferedReader reader = new BufferedReader(new InputStreamReader(URIinfo.uri.toURL().openStream()));
-                                parser.parse(reader, callBack, true);
-                                reader.close();
-                            } catch (Exception e) {
-                                System.err.println("Error loading page - does it exist?");
-                            }
-                        } finally {
-                            semaphore.release();
-                            inFlight.decrementAndGet();
-                        }
-                    });
-                }
-                else {
+                final var URIinfo = foundURIs.take();
+                if (URIinfo == poison) {
                     semaphore.release();
-                    if (inFlight.get() == 0) break;
+                    break;
                 }
+
+                inFlight.incrementAndGet();
+
+                final int finalMaxDepth = maxDepth;
+                final int finalDebugLevel = debugLevel;
+
+                executor.execute(() -> {
+                    try {
+                        ParserCallback callBack = new ParserCallback(visitedURIs, foundURIs, wordFrequency);
+                        ParserDelegator parser = new ParserDelegator();
+
+                        callBack.maxDepth = finalMaxDepth;
+                        callBack.debugLevel = finalDebugLevel;
+                        callBack.depth = URIinfo.depth;
+                        callBack.pageURI = URIinfo.uri;
+
+                        var threadName = Thread.currentThread().getName();
+                        System.err.printf("[%s][d=%d] Analyzing %s%n", threadName, URIinfo.depth, URIinfo.uri.toString());
+
+                        try {
+                            BufferedReader reader = new BufferedReader(new InputStreamReader(URIinfo.uri.toURL().openStream()));
+                            parser.parse(reader, callBack, true);
+                            reader.close();
+                        } catch (Exception e) {
+                            System.err.println("Error loading page - does it exist?");
+                        }
+                    } finally {
+                        semaphore.release();
+                        inFlight.decrementAndGet();
+                        // Poison the queue when done
+                        if (foundURIs.isEmpty() && inFlight.get() == 0) {
+                            foundURIs.add(poison);
+                        }
+                    }
+                });
             }
 
             System.err.println("No more URIs to process, exiting...");
