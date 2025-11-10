@@ -98,6 +98,11 @@ public class App {
 
             System.err.println("No more URIs to process, exiting...");
             executor.shutdown();
+
+            wordFrequency.entrySet().stream()
+                .sorted((a,b) -> Integer.compare(b.getValue().get(), a.getValue().get()))
+                .limit(20)
+                .forEach(e -> System.out.println(e.getKey() + ";" + e.getValue().get()));
 		} catch (Exception e) {
 			System.err.println("Zachycena neoetøená výjimka, konèíme...");
 			e.printStackTrace();
