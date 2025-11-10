@@ -4,49 +4,81 @@
 package utb.fai;
 
 import java.io.BufferedReader;
-import java.io.FileNotFoundException;
 import java.io.InputStreamReader;
 import java.net.URI;
-import java.util.HashSet;
-import java.util.LinkedList;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.swing.text.html.parser.ParserDelegator;
 
 public class App {
 
 	public static void main(String[] args) {
-		LinkedList<URIinfo> foundURIs = new LinkedList<URIinfo>();
-		HashSet<URI> visitedURIs = new HashSet<URI>();
-		URI uri;
+        if (args.length < 1) {
+            System.err.println("Missing parameter - start URL");
+            return;
+        }
+
+        var foundURIs = new ConcurrentLinkedQueue<URIinfo>();
+		var visitedURIs = new ConcurrentHashMap<URI, Boolean>();
+        var wordFrequency = new ConcurrentHashMap<String, AtomicInteger>();
+
 		try {
-			uri = new URI(args[0] + "/");
-			foundURIs.add(new URIinfo(uri, 0));
-			visitedURIs.add(uri);
+            var uri = new URI(args[0] + "/");
+            foundURIs.add(new URIinfo(uri, 0));
+            visitedURIs.put(uri, true);
 
-			if (args.length < 1) {
-				System.err.println("Missing parameter - start URL");
-				return;
-			}
-			/**
-			 * Zde zpracujte dalí parametry - maxDepth a debugLevel
-			 */
+            /**
+             * Zde zpracujte dalí parametry - maxDepth a debugLevel
+             */
 
-			ParserCallback callBack = new ParserCallback(visitedURIs, foundURIs);
-			ParserDelegator parser = new ParserDelegator();
+            int threads = Math.max(1, Runtime.getRuntime().availableProcessors());
+            System.err.printf("Using %d of available threads%n", threads);
 
-			while (!foundURIs.isEmpty()) {
-				URIinfo URIinfo = foundURIs.removeFirst();
-				callBack.depth = URIinfo.depth;
-				callBack.pageURI = uri = URIinfo.uri;
-				System.err.println("Analyzing " + uri);
-				try {
-					BufferedReader reader = new BufferedReader(new InputStreamReader(uri.toURL().openStream()));
-					parser.parse(reader, callBack, true);
-					reader.close();
-				} catch (FileNotFoundException e) {
-					System.err.println("Error loading page - does it exist?");
-				}
-			}
+            var executor = Executors.newFixedThreadPool(threads);
+            var semaphore = new Semaphore(threads);
+            var inFlight = new AtomicInteger(0);
+
+			while (true) {
+                semaphore.acquire();
+                System.err.printf("Acquired lock, remaining: %d/%d%n", semaphore.availablePermits(), threads);
+
+                if (!foundURIs.isEmpty()) {
+                    final URIinfo URIinfo = foundURIs.poll();
+                    inFlight.incrementAndGet();
+
+                    executor.execute(() -> {
+                        try {
+                            ParserCallback callBack = new ParserCallback(visitedURIs, foundURIs, wordFrequency);
+                            ParserDelegator parser = new ParserDelegator();
+
+                            callBack.depth = URIinfo.depth;
+                            callBack.pageURI = URIinfo.uri;
+
+                            var threadName = Thread.currentThread().getName();
+                            System.err.printf("[%s][d=%d] Analyzing %s%n", threadName, URIinfo.depth, URIinfo.uri.toString());
+
+                            try {
+                                BufferedReader reader = new BufferedReader(new InputStreamReader(URIinfo.uri.toURL().openStream()));
+                                parser.parse(reader, callBack, true);
+                                reader.close();
+                            } catch (Exception e) {
+                                System.err.println("Error loading page - does it exist?");
+                            }
+                        } finally {
+                            semaphore.release();
+                            inFlight.decrementAndGet();
+                        }
+                    });
+                }
+                else {
+                    semaphore.release();
+                    if (inFlight.get() == 0) break;
+                }
+            }
+
+            System.err.println("No more URIs to process, exiting...");
+            executor.shutdown();
 		} catch (Exception e) {
 			System.err.println("Zachycena neoetøená výjimka, konèíme...");
 			e.printStackTrace();

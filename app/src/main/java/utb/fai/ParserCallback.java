@@ -1,8 +1,9 @@
 package utb.fai;
 
 import java.net.URI;
-import java.util.HashSet;
-import java.util.LinkedList;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.swing.text.MutableAttributeSet;
 import javax.swing.text.html.HTML;
@@ -14,8 +15,6 @@ import javax.swing.text.html.HTMLEditorKit;
  * Při parsování (analýze) HTML stránky volá tento parser
  * jednotlivé metody třídy ParserCallback, co nám umožuje
  * provádět s částmi HTML stránky naše vlastní akce.
- * 
- * @author Tomá Dulík
  */
 class ParserCallback extends HTMLEditorKit.ParserCallback {
 
@@ -30,28 +29,35 @@ class ParserCallback extends HTMLEditorKit.ParserCallback {
     /**
      * depth bude obsahovat aktuální hloubku zanoření
      */
-    int depth = 0, maxDepth = 5;
+    int depth = 0, maxDepth = 2;
 
     /**
      * visitedURLs je množina všech URL, které jsme již navtívili
      * (parsovali). Pokud najdeme na stránce URL, který je v této množině,
      * nebudeme jej u dále parsovat
      */
-    HashSet<URI> visitedURIs;
+    ConcurrentHashMap<URI, Boolean> visitedURIs;
 
     /**
      * foundURLs jsou všechna nová (zatím nenavštívená) URL, která na stránce
      * najdeme. Poté, co projdeme celou stránku, budeme z tohoto seznamu
      * jednotlivá URL brát a zpracovávat.
      */
-    LinkedList<URIinfo> foundURIs;
+    ConcurrentLinkedQueue<URIinfo> foundURIs;
 
     /** pokud debugLevel>1, budeme vypisovat debugovací hlášky na std. error */
     int debugLevel = 0;
 
-    ParserCallback(HashSet<URI> visitedURIs, LinkedList<URIinfo> foundURIs) {
+    /** sdílená tabulka četností slov */
+    ConcurrentHashMap<String, AtomicInteger> wordFrequency;
+
+    ParserCallback(
+            ConcurrentHashMap<URI, Boolean> visitedURIs,
+            ConcurrentLinkedQueue<URIinfo> foundURIs,
+            ConcurrentHashMap<String, AtomicInteger> wordFrequency) {
         this.foundURIs = foundURIs;
         this.visitedURIs = visitedURIs;
+        this.wordFrequency = wordFrequency;
     }
 
     /**
@@ -62,47 +68,50 @@ class ParserCallback extends HTMLEditorKit.ParserCallback {
     }
 
     public void handleStartTag(HTML.Tag t, MutableAttributeSet a, int pos) {
-        URI uri;
         String href = null;
-        if (debugLevel > 1)
+
+        if (debugLevel > 1) {
             System.err.println("handleStartTag: " + t.toString() + ", pos=" + pos + ", attribs=" + a.toString());
-        if (depth <= maxDepth)
+        }
+        if (depth < maxDepth) {
             if (t == HTML.Tag.A)
                 href = (String) a.getAttribute(HTML.Attribute.HREF);
             else if (t == HTML.Tag.FRAME)
                 href = (String) a.getAttribute(HTML.Attribute.SRC);
-        if (href != null)
+        }
+        if (href != null) {
             try {
-                uri = pageURI.resolve(href);
-                if (!uri.isOpaque() && !visitedURIs.contains(uri)) {
-                    visitedURIs.add(uri);
+                var uri = pageURI.resolve(href);
+                if (!uri.isOpaque() && visitedURIs.putIfAbsent(uri, true) == null) {
                     foundURIs.add(new URIinfo(uri, depth + 1));
-                    if (debugLevel > 0)
-                        System.err.println("Adding URI: " + uri.toString());
+                    if (debugLevel > 0) {
+                        var threadName = Thread.currentThread().getName();
+                        System.err.printf("[%s][d=%d] Adding URI: %s%n", threadName, depth, uri);
+                    }
                 }
             } catch (Exception e) {
                 System.err.println("Nalezeno nekorektní URI: " + href);
                 e.printStackTrace();
             }
-
+        }
     }
 
-    /******************************************************************
-     * V metodě handleText bude probíhat veškerá činnost, související se
-     * zjiováním četnosti slov v textovém obsahu HTML stránek.
-     * IMPLEMENTACE TÉTO METODY JE V TÉTO ÚLOZE VAŠÍM ÚKOLEM !!!!
-     * Možný postup:
-     * Ve třídě Parser (klidně v její metodě main) si vytvořte vyhledávací tabulku
-     * =instanci třídy HashMap<String,Integer> nebo TreeMap<String,Integer>.
-     * Do této tabulky si ukládejte dvojice klíč-data, kde
-     * klíčem jsou jednotlivá slova z textového obsahu HTML stránek,
-     * data typu Integer bude dosavadní počet výskytu daného slova v
-     * HTML stránkách.
-     *******************************************************************/
+    /**
+     * Zpracování textu stránky - aktualizace četností slov.
+     * Dělíme podle ne-písmen (včetně čísel a interpunkce), sjednocujeme na lowercase.
+     */
     public void handleText(char[] data, int pos) {
-        System.out.println("handleText: " + String.valueOf(data) + ", pos=" + pos);
-        /**
-         * ...tady bude vaše implementace...
-         */
+        String text = new String(data);
+        String[] tokens = text.toLowerCase().split("[^\\p{L}]+");
+
+        for (String token : tokens) {
+            if (token.isEmpty()) continue;
+            wordFrequency.compute(token, (k, v) -> {
+                if (v == null)
+                    return new AtomicInteger(1);
+                v.incrementAndGet();
+                return v;
+            });
+        }
     }
 }
